@@ -1,6 +1,6 @@
 # Boot target of the installer image, selected by systemd.unit= in its kernel command
-# line. Starts the basic system and the installer, nothing else: no network, no hotspot,
-# no panel, no login.
+# line. Starts the basic system and the installer, nothing else: no hotspot, no panel,
+# no login; the only network traffic is the installer calling out the password.
 [Unit]
 Description=Nexus eMMC installer
 Requires=sysinit.target

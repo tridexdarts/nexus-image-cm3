@@ -143,7 +143,7 @@ fi
 log "User $NEXUS_USER"
 id "$NEXUS_USER" &>/dev/null || useradd -m -s /bin/bash "$NEXUS_USER"
 # No password ('*'), no SSH keys, no passwordless sudo:
-# login is only possible once the first password has been set (captive portal).
+# login is only possible once the board has its password (eMMC installer, see README).
 usermod -p '*' "$NEXUS_USER"
 rm -rf "/home/$NEXUS_USER/.ssh/authorized_keys" /etc/sudoers.d/nexus-nopasswd
 for g in $NEXUS_GROUPS; do getent group "$g" >/dev/null && usermod -aG "$g" "$NEXUS_USER"; done

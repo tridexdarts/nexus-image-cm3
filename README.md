@@ -18,12 +18,13 @@ apt pinning allows **only these packages** from the Radxa repositories. Everythi
 
 - **Tridex Nexus software** from `https://tridexdarts.github.io/nexus-apt/`: the `nexus` package with Wi-Fi setup through a captive portal (comitup, hotspot `Nexus-<nnn>`), a web panel (port 8080) and a web terminal (port 7681). New releases are installed automatically: `nexus-auto-upgrade.timer` starts `unattended-upgrade` ten minutes after every boot and then once an hour, restricted to the Nexus repository (`/etc/apt/apt.conf.d/52nexus-unattended-upgrades`). Configurable in `config.env` (`NEXUS_PACKAGES`).
 - Hostname `nexus`, user `tridex`, member of the hardware groups.
-- **No login is possible until the first password is set.** In the image `tridex` has no password, no SSH keys and no passwordless `sudo`, and `root` is locked. The first password will be set by a captive portal later. Because the image contains no secrets, the repository and its releases are public.
+- **No login is possible until the board has its password.** In the image `tridex` has no password, no SSH keys and no passwordless `sudo`, and `root` is locked. The eMMC installer gives every board its own password (below); nothing on the board sets one. Because the image contains no secrets, the repository and its releases are public.
 - `root` is locked: no login over SSH or on the console. SSH only allows `tridex`.
 - OpenSSH instead of Dropbear.
 - The **DietPi first-run setup happens during the build.** Updates, DietPi settings, OpenSSH and `Automation_Custom_Script.sh` run in a booted container (`systemd-nspawn --boot`). Afterwards the build checks that `dietpi` is deleted and `root` is locked.
 - Ethernet (`eth0`) is brought up by NetworkManager with DHCP; the image has no ifupdown entry for it.
-- A device tree overlay (`/boot/dtbo/nexus-pins.dtbo`) disables I2C bus 2, because its two pins (GPIO4_B4, GPIO4_B5) are the Wi-Fi LED and the Wi-Fi reset button of the Nexus software. The RTC of the CM3 IO board sits on that bus and is therefore not used; the time comes from the network.
+- A device tree overlay (`/boot/dtbo/nexus-pins.dtbo`) disables I2C bus 2, because its two pins (GPIO4_B4, GPIO4_B5) are the status LED and the Wi-Fi reset button of the Nexus software. The RTC of the CM3 IO board sits on that bus and is therefore not used; the time comes from the network.
+- The same overlay declares the status LED as a kernel LED (`/sys/class/leds/nexus-status`, off by default). Its line is pulled up, so the LED is lit whenever nothing drives the pin low; the kernel switches it off about a second after it starts, instead of the LED staying lit until the Nexus services run. During the bootloader (the first six seconds or so after power-on) it is still lit.
 - **On first boot on the board**, only the following happens, **without internet access**:
   - The root partition and filesystem grow to the full size of the SD card or eMMC (`dietpi-fs_partition_resize`).
   - New SSH host keys and a new `machine-id` are generated (`nexus-firstboot.service`).
@@ -68,13 +69,47 @@ sha256sum -c nexus-installer.img.xz.sha256
 xz -dc nexus-installer.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-1. Put the card into the board and power it on. The board boots from the SD card even if the eMMC already holds a system.
-2. The Wi-Fi LED blinks fast while the eMMC is written and checked (a few minutes). **Everything on the eMMC is erased**, without a question.
-3. The board switches itself off. Remove the SD card and power the board on again: it starts from the eMMC like a freshly flashed SD card (first boot, hotspot, portal).
+On a computer on the same network cable or switch as the board, start the station and leave it running:
 
-If the Wi-Fi LED stays on instead, the installation failed and the board stays on. The reason is on the HDMI and serial console and in `/var/lib/nexus-installer/last.log` on the SD card.
+```bash
+tools/nexus-installer-station --guides guides/ --open     # waits; Ctrl+C ends
+```
 
-The card can be used for any number of boards. It always installs when it is booted, so do not leave it in a board. The installer boots into its own systemd target (`systemd.unit=nexus-installer.target`): no network, no hotspot, no login. Its payload is exactly the `nexus.img.xz` of the same build, checked by SHA-256 before writing and read back afterwards. The eMMC is `/dev/mmcblk0`, the SD card `/dev/mmcblk1`; the installer finds the eMMC by its type, not by its name.
+Then, for every board:
+
+1. Put the card into the board, connect the network cable and power it on. The board boots from the SD card even if the eMMC already holds a system.
+2. The status LED blinks fast while the eMMC is written and checked (a minute or two). **Everything on the eMMC is erased**, without a question.
+3. The board asks the station for **its own password** for the admin account `tridex`. The station makes one (ten capital letters and digits in two groups, such as `K7M3P-X9WQ4`, without the characters that are mistaken for each other: no O/0, I/1/L, S/5, B/8, Z/2) and sends the board its hash. While the board waits for the answer its LED blinks slowly: is the cable in, is the station running?
+4. The board writes the hash to the eMMC and says so. The station then shows the board's serial number and password, adds them to `boards.csv` and, with `--guides`, makes the board's setup guide as a PDF.
+5. The board switches itself off. Remove the SD card and power the board on again: it starts from the eMMC (first boot, setup). The card is ready for the next board.
+
+If the LED stays on instead, the installation failed and the board stays on. The reason is on the HDMI and serial console and in `/var/lib/nexus-installer/last.log` on the SD card.
+
+The card can be used for any number of boards, one after the other with the station running. It always installs when it is booted, so do not leave it in a board. **It holds no passwords**: a password exists only on the station's computer (`boards.csv`, the guide) and as a hash on its board. Not on the card, not on the cable. Keep `boards.csv` safe; a board whose password is lost has to be installed again.
+
+The installer boots into its own systemd target (`systemd.unit=nexus-installer.target`): no hotspot, no login, and no network beyond the exchange with the station. That needs no configuration: no addresses, no DHCP. The board gives itself a link-local address and talks to everybody on the cable (UDP port 46925, IPv4 broadcast and IPv6 multicast). A firewall on the station's computer must let that port in (`sudo ufw allow 46925/udp`). Nothing is authenticated, so install boards on a bench network, not on one with strangers: whoever is on that cable could answer in the station's place. The installer's payload is exactly the `nexus.img.xz` of the same build, checked by SHA-256 before writing and read back from the eMMC afterwards.
+
+The password's hash is also kept on the board (`/etc/nexus/factory-password-hash`): the reset button goes back to it. An image written straight to an SD card has no password at all, and nobody can log in to it. Put one on the card before its first start (`/dev/sdX1` is the card's first partition):
+
+```bash
+HASH=$(openssl passwd -6 'the password')
+sudo mount /dev/sdX1 /mnt
+sudo sed -i "s|^tridex:[^:]*:|tridex:$HASH:|" /mnt/etc/shadow
+sudo install -d -m 755 /mnt/etc/nexus
+echo "$HASH" | sudo tee /mnt/etc/nexus/factory-password-hash >/dev/null
+sudo umount /mnt
+```
+
+### Setup guide for the customer
+
+[docs/nexus-setup-guide.pdf](docs/nexus-setup-guide.pdf) is the guide to print (A4 landscape, German on one side, English on the other), with an empty field for the password. [docs/guide/make_guide.py](docs/guide/make_guide.py) makes it, and makes it per board with the password printed and a QR code that opens the panel and logs in:
+
+```bash
+python3 docs/guide/make_guide.py -o guide.pdf --password K7M3P-X9WQ4
+python3 docs/guide/make_guide.py --csv boards.csv --outdir guides/   # one PDF per installed board
+```
+
+It needs Python with `playwright` and `qrcode`, and Chrome or Chromium.
 
 Set `BUILD_INSTALLER=0` to skip building it.
 
@@ -96,9 +131,11 @@ All settings are in [`config.env`](config.env).
 | `build.sh` | Download, checksums, partitions, chroot, first-run container, bootloader, shrinking, compression, installer image |
 | `files/chroot-setup.sh` | Runs in the aarch64 chroot: Radxa BSP, Armbian removal, `extlinux.conf`, SSH, Nexus packages, user, hostname |
 | `files/nexus-uncompress-kernel` | Kernel hook: decompresses `/boot/vmlinuz-*`, because Radxa's U-Boot cannot boot a gzip-compressed kernel |
-| `files/nexus-pins.dts` | Device tree overlay: GPIO4_B4/B5 for the Wi-Fi LED and button instead of I2C bus 2 |
+| `files/nexus-pins.dts` | Device tree overlay: GPIO4_B4/B5 for the status LED (a kernel LED, off from the start) and the reset button instead of I2C bus 2 |
 | `files/boot/` | Boot speed: early Ethernet link negotiation, comitup waits for wlan0 only |
-| `files/installer/` | eMMC installer: script, LED helper and systemd units of `nexus-installer.img.xz` |
+| `files/installer/` | eMMC installer: script, LED helper, password request and systemd units of `nexus-installer.img.xz` |
+| `tools/nexus-installer-station` | Runs on the computer next to the boards being installed: makes each board's password, shows it and makes its setup guide |
+| `docs/guide/` | Generator of the setup guide (`make_guide.py`), `docs/nexus-setup-guide.pdf` is its output without a password |
 | `files/nexus-firstboot*` | First-boot service: SSH host keys and `machine-id` |
 | `files/nexus-auto-upgrade.*`, `files/52nexus-unattended-upgrades` | Automatic updates of the Nexus packages (hourly and after boot) |
 | `files/nexus-build-firstrun.service`, `files/nexus-build-ping` | Build only: run the DietPi first-run setup non-interactively inside the container; replace `ping`, which GitHub runners block |

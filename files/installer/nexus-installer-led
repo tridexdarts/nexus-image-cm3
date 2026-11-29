@@ -5,13 +5,14 @@ Usage: nexus-installer-led <state file>
 
 Follows the word in the state file (written by nexus-emmc-install):
     working   fast blink
+    waiting   slow blink
     error     on
     off       off
 
-Drives the Wi-Fi LED of the Nexus board (same pin as nexus-wifi-button, which
-does not run in the installer) and, where the kernel offers them, the LEDs of
-the compute module's carrier in /sys/class/leds. Missing LEDs are skipped: the
-installation must never fail because of an LED.
+Drives the status LED of the Nexus board (a kernel LED on the Nexus image,
+/sys/class/leds/nexus-status; its GPIO line on images without it) and, where
+the kernel offers them, the LEDs of the compute module's carrier. Missing LEDs
+are skipped: the installation must never fail because of an LED.
 """
 
 import glob
@@ -21,10 +22,13 @@ import time
 
 CHIP = os.environ.get("NEXUS_GPIO_CHIP", "/dev/gpiochip4")
 LINE = int(os.environ.get("NEXUS_LED_LINE", "12"))
-SYSFS_LEDS = ("user-led", "pi-led-green")
+# nexus-status: the board's status LED, a kernel LED on the Nexus image
+SYSFS_LEDS = ("nexus-status", "user-led", "pi-led-green")
 
 
 def open_gpio():
+    if os.path.exists("/sys/class/leds/nexus-status"):
+        return lambda on: None           # the kernel has the line, see open_sysfs
     try:
         import gpiod
         from gpiod.line import Direction, Value
@@ -71,6 +75,8 @@ def main():
             state = "off"
         if state == "working":
             on = int(time.monotonic() * 5) % 2 == 0      # 200 ms on, 200 ms off
+        elif state == "waiting":
+            on = int(time.monotonic()) % 2 == 0          # 1 s on, 1 s off
         else:
             on = state == "error"
         if on != last:

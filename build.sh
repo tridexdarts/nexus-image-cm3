@@ -353,7 +353,8 @@ if [[ $BUILD_INSTALLER == 1 ]]; then
 	install -m 644 "$OUT/$IMAGE_NAME.img.xz" "$MNT/opt/nexus-installer/nexus.img.xz"
 	printf 'IMAGE_BYTES=%s\nIMAGE_SHA256=%s\nXZ_SHA256=%s\n' "$IMAGE_BYTES" "$IMAGE_SHA256" "$XZ_SHA256" \
 		> "$MNT/opt/nexus-installer/image.env"
-	install -m 755 files/installer/nexus-emmc-install files/installer/nexus-installer-led "$MNT/opt/nexus-installer/"
+	install -m 755 files/installer/nexus-emmc-install files/installer/nexus-installer-led \
+		files/installer/nexus-installer-password "$MNT/opt/nexus-installer/"
 	install -m 644 files/installer/nexus-emmc-install.service files/installer/nexus-installer.target "$MNT/etc/systemd/system/"
 	grep -q "$ROOT_UUID" "$MNT/boot/extlinux/extlinux.conf" || die "extlinux.conf does not contain the root UUID"
 	sed -i "s/$ROOT_UUID/$INSTALLER_UUID/g" "$MNT/etc/fstab" "$MNT/etc/kernel/cmdline" "$MNT/boot/extlinux/extlinux.conf"

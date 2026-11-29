@@ -4,16 +4,27 @@
 #
 # Started by nexus-emmc-install.service, which only runs when the SD card is booted
 # with systemd.unit=nexus-installer.target (the installer image, see build.sh). No
-# login, no network and no other Nexus service is involved.
+# login, no network configuration and no other Nexus service is involved.
+#
+# Every board gets its own password for the admin account "tridex". It is made
+# by the computer next to the board (tools/nexus-installer-station in the
+# repository), which sends its hash over the network cable; the installer
+# writes the hash into the fresh system on the eMMC and says so, and the
+# computer then shows the password and makes the board's setup guide. The
+# password itself is never on this SD card, on the cable or readable on the
+# board. The Wi-Fi reset button later goes back to it.
 #
 # What the person at the board sees:
-#   Wi-Fi LED blinks fast    writing, do not unplug
+#   LED blinks fast          writing, do not unplug
+#   LED blinks slowly        written; waiting for the computer to give the
+#                            password (network cable in? station running?)
 #   board switches off       done: remove the SD card, power on again
-#   Wi-Fi LED stays on       failed, the board stays on; details on HDMI / serial
+#   LED stays on             failed, the board stays on; details on HDMI / serial
 #                            console and in /var/lib/nexus-installer/last.log on the SD card
 #
 # For tests: NEXUS_INSTALL_TARGET=<file or device> writes there instead of the eMMC
-# and does not power off.
+# and does not power off; NEXUS_INSTALL_HASH=<hash> is used instead of asking
+# a computer.
 set -uo pipefail
 
 DIR=/opt/nexus-installer
@@ -104,7 +115,49 @@ echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 actual=$(head -c "$IMAGE_BYTES" "$TARGET" | sha256sum | awk '{print $1}')
 [[ $actual == "$IMAGE_SHA256" ]] || fail "$TARGET does not match the image after writing"
 
+# --- the board's own admin password ------------------------------------------
+ADMIN=tridex
+emmc_serial=$(cat "/sys/block/${TARGET##*/}/device/serial" 2>/dev/null || true)
+cpu_serial=$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)
+NONCE=
+if [[ ${NEXUS_INSTALL_HASH:-} ]]; then
+	HASH=$NEXUS_INSTALL_HASH
+else
+	say "Asking the computer on the network cable for this board's password"
+	say "(tools/nexus-installer-station; the LED blinks slowly until it answers)"
+	led waiting
+	answer=$("$DIR/nexus-installer-password" request "${cpu_serial:-unknown}" "${emmc_serial:-unknown}") \
+		|| fail "Could not ask for the password"
+	read -r NONCE HASH <<< "$answer"
+	led working
+fi
+[[ $HASH == '$6$'* ]] || fail "Got no password hash"
+say "Setting this board's admin password"
+MNT=$STATE/mnt
+mkdir -p "$MNT"
+LOOP=
+if [[ -b $TARGET ]]; then
+	blockdev --rereadpt "$TARGET" 2>/dev/null || true
+	udevadm settle 2>/dev/null || sleep 2
+	PART=${TARGET}p1
+else
+	LOOP=$(losetup -fP --show "$TARGET") || fail "Cannot attach $TARGET"
+	udevadm settle 2>/dev/null || sleep 2
+	PART=${LOOP}p1
+fi
+for _ in $(seq 20); do [[ -b $PART ]] && break; sleep 0.5; done
+mount "$PART" "$MNT" || fail "Cannot mount the new system ($PART)"
+grep -q "^$ADMIN:" "$MNT/etc/shadow" || { umount "$MNT"; fail "The new system has no account $ADMIN"; }
+# "$" and "/" occur in the hash, "|" and "&" do not
+sed -i "s|^$ADMIN:[^:]*:|$ADMIN:$HASH:|" "$MNT/etc/shadow" || { umount "$MNT"; fail "Could not set the password"; }
+install -d -m 755 "$MNT/etc/nexus"
+(umask 077; printf '%s\n' "$HASH" > "$MNT/etc/nexus/factory-password-hash")
+grep -qF "$ADMIN:$HASH:" "$MNT/etc/shadow" || { umount "$MNT"; fail "The password did not arrive in the new system"; }
+umount "$MNT" || fail "Cannot unmount the new system"
+[[ $LOOP ]] && losetup -d "$LOOP"
 sync
+say "Board ${cpu_serial:-?}: password set (shown by the computer that gave it)"
+
 say "SUCCESS: the Nexus image is on $TARGET."
 if [[ $TEST_TARGET ]]; then
 	led off
@@ -112,9 +165,9 @@ if [[ $TEST_TARGET ]]; then
 	kill "$LED_PID" 2>/dev/null
 	exit 0
 fi
-say "The board switches off now. Remove the SD card, then power the board on again."
+say "The board switches off in 10 seconds. Remove the SD card, then power the board on again."
 led off
-sleep 3
+"$DIR/nexus-installer-password" done "${cpu_serial:-unknown}" "$NONCE" 10
 systemctl --no-block poweroff
 # Wait for the power-off instead of returning, so nothing else is started
 while :; do sleep 3600; done

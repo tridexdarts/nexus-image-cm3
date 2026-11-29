@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Gives the boards that the Nexus eMMC installer installs their passwords.
+
+    tools/nexus-installer-station                    passwords to ./boards.csv
+    tools/nexus-installer-station -o FILE            … to FILE
+    tools/nexus-installer-station --guides DIR       … and each board's setup guide (PDF) in DIR
+    tools/nexus-installer-station --guides DIR --open   … shown as soon as it is made
+
+Run it on a computer on the same network cable or switch as the boards and
+leave it running. Install one board after the other with the same SD card:
+when the installer has written and checked a board's eMMC, it asks here for
+the board's password. This program makes one (ten capital letters and digits
+in two groups, without the ones that are mistaken for each other: no O/0,
+I/1/L, S/5, B/8, Z/2), sends the board its hash, and when the board says it
+has stored it, shows the password, adds it to the CSV and makes the guide.
+The board then switches off. A board that gets no answer keeps asking, its
+LED blinking slowly, until this program runs.
+
+The password exists only here: not on the SD card, not readable on the
+board, and not on the cable (only its hash). Keep the CSV safe.
+
+Nothing needs configuring on either side: no addresses, no DHCP (UDP port
+46925, broadcast). A firewall on this computer must let that port in
+(ufw: "sudo ufw allow 46925/udp"). Needs openssl.
+"""
+
+import argparse
+import csv
+import json
+import secrets
+import select
+import socket
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PORT = 46925
+FIELDS = ["installed", "emmc_serial", "cpu_serial", "password"]
+ALPHABET = "ACDEFGHJKMNPQRTUVWXY34679"
+SILENT = 15.0     # a board that stopped asking this long ago without saying "done" has switched off
+IP_PKTINFO = 8
+
+
+def make_password():
+    raw = "".join(secrets.choice(ALPHABET) for _ in range(10))
+    password = f"{raw[:5]}-{raw[5:]}"
+    r = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=password + "\n",
+                       capture_output=True, text=True, check=True)
+    return password, r.stdout.strip()
+
+
+def reply(sock, data, sender, ifindex):
+    """To everybody on the cable the request came from: the board has an
+    address of its own making, which this computer has no route to."""
+    try:
+        if sock.family == socket.AF_INET6:
+            sock.sendto(data, sender)                       # link-local, with its interface
+        else:
+            pktinfo = struct.pack("i4s4s", ifindex, bytes(4), bytes(4))
+            sock.sendmsg([data], [(socket.IPPROTO_IP, IP_PKTINFO, pktinfo)], 0, ("255.255.255.255", PORT))
+    except OSError as e:
+        print(f"    could not answer: {e}", file=sys.stderr, flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("-o", "--out", type=Path, default=Path("boards.csv"), help="CSV to add the boards to (default: boards.csv)")
+    ap.add_argument("--guides", type=Path, help="directory for one setup guide (PDF) per board")
+    ap.add_argument("--open", action="store_true", help="with --guides: open each guide (xdg-open)")
+    ap.add_argument("--once", action="store_true", help="stop after the first board")
+    args = ap.parse_args()
+    subprocess.run(["openssl", "version"], capture_output=True, check=True)
+
+    v4 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    v4.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    v4.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    v4.setsockopt(socket.IPPROTO_IP, IP_PKTINFO, 1)
+    v4.bind(("", PORT))
+    socks = [v4]
+    try:
+        v6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        v6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        v6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        v6.bind(("", PORT))
+        socks.append(v6)
+    except OSError:
+        pass                             # no IPv6 here: IPv4 is enough
+
+    pending = {}                         # (cpu serial, nonce) -> board being installed
+    finished = set()
+    count = 0
+
+    def finish(key, confirmed):
+        nonlocal count
+        board = pending.pop(key)
+        finished.add(key)
+        count += 1
+        new = not args.out.exists()
+        with open(args.out, "a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, FIELDS)
+            if new:
+                w.writeheader()
+            w.writerow({"installed": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "emmc_serial": board["emmc_serial"], "cpu_serial": key[0], "password": board["password"]})
+        print(f"\n#{count}  Board {key[0]}  (eMMC {board['emmc_serial']})\n"
+              f"    User:     tridex\n    Password: {board['password']}", flush=True)
+        if not confirmed:
+            print("    The board did not confirm that it stored the password. If you cannot\n"
+                  "    log in with it, install the board again.", flush=True)
+        if args.guides:
+            args.guides.mkdir(parents=True, exist_ok=True)
+            # Named after the board; a board without a serial number, or one
+            # installed again, must not overwrite another guide.
+            name = key[0] if key[0] not in ("", "unknown") else board["emmc_serial"]
+            name = "".join(c for c in name if c.isalnum() or c in "-_") or "board"
+            pdf = args.guides / f"nexus-guide-{name}.pdf"
+            n = 2
+            while pdf.exists():
+                pdf = args.guides / f"nexus-guide-{name}-{n}.pdf"
+                n += 1
+            maker = Path(__file__).resolve().parent.parent / "docs" / "guide" / "make_guide.py"
+            r = subprocess.run([sys.executable, str(maker), "-o", str(pdf), "--password", board["password"]],
+                               capture_output=True, text=True)
+            print(f"    Guide:    {pdf}" if r.returncode == 0 else f"    Guide failed: {r.stderr.strip()[-300:]}", flush=True)
+            if r.returncode == 0 and args.open:
+                subprocess.Popen(["xdg-open", str(pdf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    print(f"Waiting for boards (UDP port {PORT}); passwords go to {args.out}. Ctrl+C ends.", flush=True)
+    try:
+        while not (args.once and count):
+            for sock in select.select(socks, [], [], 1.0)[0]:
+                ifindex = 0
+                if sock.family == socket.AF_INET:
+                    data, ancillary, _, sender = sock.recvmsg(2048, 256)
+                    for level, kind, value in ancillary:
+                        if level == socket.IPPROTO_IP and kind == IP_PKTINFO:
+                            ifindex = struct.unpack("i4s4s", value[:12])[0]
+                else:
+                    data, sender = sock.recvfrom(2048)
+                try:
+                    msg = json.loads(data)
+                    if msg.get("nexus_installer") != 2:
+                        continue
+                    key = (str(msg["cpu_serial"]), str(msg["nonce"]))
+                    kind = msg["type"]
+                except (ValueError, KeyError, AttributeError):
+                    continue
+                if key in finished:
+                    continue
+                if kind == "request":
+                    if key not in pending:
+                        password, hashed = make_password()
+                        pending[key] = {"password": password, "hash": hashed,
+                                        "emmc_serial": str(msg.get("emmc_serial", ""))}
+                        print(f"\nBoard {key[0]} asks for its password …", flush=True)
+                    pending[key]["heard"] = time.monotonic()
+                    answer = {"nexus_installer": 2, "type": "password", "cpu_serial": key[0],
+                              "nonce": key[1], "hash": pending[key]["hash"]}
+                    reply(sock, json.dumps(answer).encode(), sender, ifindex)
+                elif kind == "done" and key in pending:
+                    finish(key, confirmed=True)
+            for key in [k for k, b in pending.items() if time.monotonic() - b["heard"] > SILENT]:
+                finish(key, confirmed=False)
+    finally:
+        for key in list(pending):        # never lose a password that was sent
+            finish(key, confirmed=False)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
