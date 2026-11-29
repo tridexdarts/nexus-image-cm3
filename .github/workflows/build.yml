@@ -59,6 +59,16 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+      - name: Upload eMMC installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-installer-image
+          path: |
+            out/nexus-installer.img.xz
+            out/nexus-installer.img.xz.sha256
+          compression-level: 0
+          retention-days: 14
+
       - name: Publish release
         if: github.ref_type == 'tag' || inputs.release_tag != ''
         env:
@@ -67,6 +77,7 @@ jobs:
         run: |
           gh release create "$TAG" \
             out/nexus.img.xz out/nexus.img.xz.sha256 \
+            out/nexus-installer.img.xz out/nexus-installer.img.xz.sha256 \
             --title "nexus $TAG" \
             --notes-file out/release-notes.md \
             --target "$GITHUB_SHA"

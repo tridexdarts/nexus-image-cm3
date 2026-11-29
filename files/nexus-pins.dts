@@ -1,0 +1,19 @@
+// Device tree overlay for the Nexus board, applied by U-Boot (/boot/dtbo/nexus-pins.dtbo).
+//
+// The CM3 IO device tree puts I2C bus 2 (with the RTC hym8563) on GPIO4_B4 and
+// GPIO4_B5. The Nexus software uses exactly these two pins as plain GPIOs: the
+// Wi-Fi LED and the Wi-Fi reset button (nexus-wifi-button.service). With both
+// active the bus is dead and the kernel logs "rk3x-i2c fe5b0000.i2c: timeout"
+// three times a second. Disabling the bus leaves the pins to the LED and button.
+// The board then has no RTC; the time comes from the network (systemd-timesyncd).
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/i2c@fe5b0000";
+		__overlay__ {
+			status = "disabled";
+		};
+	};
+};

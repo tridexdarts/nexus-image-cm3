@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+"""Status LEDs of the Nexus eMMC installer.
+
+Usage: nexus-installer-led <state file>
+
+Follows the word in the state file (written by nexus-emmc-install):
+    working   fast blink
+    error     on
+    off       off
+
+Drives the Wi-Fi LED of the Nexus board (same pin as nexus-wifi-button, which
+does not run in the installer) and, where the kernel offers them, the LEDs of
+the compute module's carrier in /sys/class/leds. Missing LEDs are skipped: the
+installation must never fail because of an LED.
+"""
+
+import glob
+import os
+import sys
+import time
+
+CHIP = os.environ.get("NEXUS_GPIO_CHIP", "/dev/gpiochip4")
+LINE = int(os.environ.get("NEXUS_LED_LINE", "12"))
+SYSFS_LEDS = ("user-led", "pi-led-green")
+
+
+def open_gpio():
+    try:
+        import gpiod
+        from gpiod.line import Direction, Value
+        request = gpiod.request_lines(
+            CHIP, consumer="nexus-installer",
+            config={LINE: gpiod.LineSettings(direction=Direction.OUTPUT,
+                                             output_value=Value.INACTIVE)})
+        return lambda on: request.set_value(LINE, Value.ACTIVE if on else Value.INACTIVE)
+    except Exception as e:  # no such chip, line busy, no gpiod: carry on without it
+        print(f"nexus-installer-led: no GPIO LED ({e})", file=sys.stderr)
+        return lambda on: None
+
+
+def open_sysfs():
+    leds = []
+    for name in SYSFS_LEDS:
+        for path in glob.glob(f"/sys/class/leds/{name}"):
+            try:
+                with open(f"{path}/trigger", "w") as f:
+                    f.write("none")
+                leds.append(f"{path}/brightness")
+            except OSError:
+                pass
+
+    def set_all(on):
+        for brightness in leds:
+            try:
+                with open(brightness, "w") as f:
+                    f.write("1" if on else "0")
+            except OSError:
+                pass
+    return set_all
+
+
+def main():
+    state_file = sys.argv[1]
+    outputs = [open_gpio(), open_sysfs()]
+    last = None
+    while True:
+        try:
+            with open(state_file) as f:
+                state = f.read().strip()
+        except OSError:
+            state = "off"
+        if state == "working":
+            on = int(time.monotonic() * 5) % 2 == 0      # 200 ms on, 200 ms off
+        else:
+            on = state == "error"
+        if on != last:
+            for out in outputs:
+                out(on)
+            last = on
+        time.sleep(0.05)
+
+
+if __name__ == "__main__":
+    main()

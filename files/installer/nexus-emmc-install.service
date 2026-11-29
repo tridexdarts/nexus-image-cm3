@@ -1,0 +1,16 @@
+# Installer image only (build.sh puts it on nexus-installer.img, not on nexus.img).
+[Unit]
+Description=Nexus installer: write the Nexus image to the eMMC, then power off
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target
+# Only ever in the installer boot: a normal boot must never erase the eMMC
+ConditionKernelCommandLine=systemd.unit=nexus-installer.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/nexus-installer/nexus-emmc-install
+StandardOutput=journal+console
+StandardError=journal+console
+# On failure the script stays and keeps the error on the LED
+TimeoutStartSec=infinity

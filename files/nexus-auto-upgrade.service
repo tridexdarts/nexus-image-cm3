@@ -8,6 +8,13 @@ ConditionVirtualization=!container
 
 [Service]
 Type=oneshot
+# Skip the run quietly (no failed unit) while the Nexus repository is unreachable,
+# e.g. before the Wi-Fi is set up
+ExecCondition=/usr/bin/curl -fsS --max-time 20 -o /dev/null https://tridexdarts.github.io/nexus-apt/dists/trixie/InRelease
+# Wait while another apt or dpkg runs (an install started from the panel, a
+# manual "apt upgrade"): unattended-upgrade gives up at once when the package
+# lock is taken, and the unit would count as failed.
+ExecStart=/usr/bin/python3 -c "import fcntl; fcntl.lockf(open('/var/lib/dpkg/lock-frontend', 'a'), fcntl.LOCK_EX)"
 ExecStart=/usr/bin/apt-get -q update
 ExecStart=/usr/bin/unattended-upgrade
 Nice=10

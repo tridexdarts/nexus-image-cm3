@@ -71,9 +71,25 @@ mapfile -t ARMBIAN < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linu
 (( ${#ARMBIAN[@]} )) && "${APT[@]}" purge "${ARMBIAN[@]}"
 rm -rf /boot/boot.scr /boot/boot.cmd /boot/dietpiEnv.txt /boot/Image /boot/uInitrd /boot/initrd.img /boot/dtb /boot/dtb-*-rockchip64
 
+log "Kernel must be uncompressed (Radxa's U-Boot cannot boot a gzip-compressed one)"
+/etc/kernel/postinst.d/yz-nexus-uncompress-kernel "$KVER" "/boot/vmlinuz-$KVER"
+# An arm64 Image carries the magic "ARMd" at offset 56
+[[ $(od -An -c -j56 -N4 "/boot/vmlinuz-$KVER" | tr -d ' ') == ARMd ]] \
+	|| { echo "/boot/vmlinuz-$KVER is not an uncompressed arm64 kernel image"; exit 1; }
+
+log "Device tree overlay: GPIO4_B4/B5 belong to the Wi-Fi LED and button, not to I2C bus 2"
+# u-boot-update adds every *.dtbo in /boot/dtbo to extlinux.conf, also after kernel updates.
+# dtc comes with the kernel headers.
+mkdir -p /boot/dtbo
+"/usr/src/linux-headers-$KVER/scripts/dtc/dtc" -@ -I dts -O dtb -o /boot/dtbo/nexus-pins.dtbo /root/nexus-pins.dts
+
 log "Generating extlinux.conf"
+# Boot menu: wait 1 s for a key on the serial console instead of 5 s
+sed -i 's/^#\?U_BOOT_TIMEOUT=.*/U_BOOT_TIMEOUT="10"/' /etc/default/u-boot
+grep -q '^U_BOOT_TIMEOUT="10"' /etc/default/u-boot || echo 'U_BOOT_TIMEOUT="10"' >> /etc/default/u-boot
 u-boot-update
 grep -q "$KVER" /boot/extlinux/extlinux.conf || { echo "extlinux.conf does not contain the Radxa kernel"; exit 1; }
+grep -q 'fdtoverlays.*/boot/dtbo/nexus-pins.dtbo' /boot/extlinux/extlinux.conf || { echo "extlinux.conf does not load nexus-pins.dtbo"; exit 1; }
 [[ -f /boot/initrd.img-$KVER ]] || update-initramfs -c -k "$KVER"   # -c ignores update_initramfs=no
 
 # ---------------------------------------------------------------------------
@@ -89,14 +105,27 @@ systemctl enable ssh.service
 log "Tridex Nexus Software: $NEXUS_PACKAGES"
 dpkg -i /root/nexus-archive-keyring.deb
 apt-get update
-# shellcheck disable=SC2086
-"${APT[@]}" install $NEXUS_PACKAGES
+if compgen -G "/root/nexus-local-debs/*.deb" >/dev/null; then
+	log "Installing local package builds instead of the released versions:"
+	ls /root/nexus-local-debs
+	# shellcheck disable=SC2086
+	"${APT[@]}" install /root/nexus-local-debs/*.deb $NEXUS_PACKAGES
+	rm -rf /root/nexus-local-debs
+else
+	# shellcheck disable=SC2086
+	"${APT[@]}" install $NEXUS_PACKAGES
+fi
 rm -f /root/nexus-archive-keyring.deb
 
-log "Automatic updates of the Tridex Nexus packages (unattended-upgrades, nightly 04:00-05:00 Europe/Berlin)"
+log "Automatic updates of the Tridex Nexus packages (unattended-upgrades, hourly and after boot)"
 "${APT[@]}" install unattended-upgrades
 # Only nexus-auto-upgrade.timer installs updates; keep Debian's apt-daily timers out of it
 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+# unattended-upgrades.service only delays a shutdown for a running upgrade. It asks
+# systemd-logind for that once a second, DietPi masks logind, and every failed attempt
+# writes two lines to the journal. Not needed: nexus-auto-upgrade runs unattended-upgrade itself.
+systemctl disable unattended-upgrades.service 2>/dev/null || true
+systemctl mask unattended-upgrades.service
 systemctl enable nexus-auto-upgrade.timer
 # Verify that the origin filter matches the Nexus repository
 apt-get update

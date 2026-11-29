@@ -1,0 +1,120 @@
+#!/bin/bash
+# Nexus eMMC installer: writes the Nexus image that is stored on this SD card to the
+# board's eMMC, checks it, and powers the board off. Everything on the eMMC is erased.
+#
+# Started by nexus-emmc-install.service, which only runs when the SD card is booted
+# with systemd.unit=nexus-installer.target (the installer image, see build.sh). No
+# login, no network and no other Nexus service is involved.
+#
+# What the person at the board sees:
+#   Wi-Fi LED blinks fast    writing, do not unplug
+#   board switches off       done: remove the SD card, power on again
+#   Wi-Fi LED stays on       failed, the board stays on; details on HDMI / serial
+#                            console and in /var/lib/nexus-installer/last.log on the SD card
+#
+# For tests: NEXUS_INSTALL_TARGET=<file or device> writes there instead of the eMMC
+# and does not power off.
+set -uo pipefail
+
+DIR=/opt/nexus-installer
+IMAGE=$DIR/nexus.img.xz
+STATE=/run/nexus-installer
+LOG_DIR=/var/lib/nexus-installer
+TEST_TARGET=${NEXUS_INSTALL_TARGET:-}
+WRITING=
+
+mkdir -p "$STATE" "$LOG_DIR"
+exec > >(tee "$LOG_DIR/last.log") 2>&1
+
+say() { echo "[nexus-installer] $*"; }
+led() { echo "$1" > "$STATE/led"; }
+fail() {
+	say "FAILED: $*"
+	if [[ $WRITING ]]; then
+		say "The eMMC is incomplete and will not boot. Fix the cause and boot this SD card again."
+	else
+		say "Nothing was written to the eMMC."
+	fi
+	led error
+	sync
+	[[ $TEST_TARGET ]] && { kill "$LED_PID" 2>/dev/null; exit 1; }
+	# Stay here: the LED keeps showing the error and nothing else starts
+	while :; do sleep 3600; done
+}
+
+led working
+"$DIR/nexus-installer-led" "$STATE/led" &
+LED_PID=$!
+
+# IMAGE_BYTES and IMAGE_SHA256 describe the unpacked image, XZ_SHA256 the file on this card
+# shellcheck source=/dev/null
+. "$DIR/image.env" || fail "$DIR/image.env is missing"
+say "Nexus image: $IMAGE_BYTES bytes"
+
+# --- find the eMMC ---------------------------------------------------------
+root_disk=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" 2>/dev/null)
+find_emmc() {
+	local b n
+	for b in /sys/block/mmcblk*; do
+		n=${b##*/}
+		[[ $n == *boot* || $n == *rpmb* ]] && continue
+		[[ $(cat "$b/device/type" 2>/dev/null) == MMC ]] || continue   # SD cards report "SD"
+		[[ $n == "$root_disk" ]] && continue
+		echo "/dev/$n"
+		return 0
+	done
+	return 1
+}
+if [[ $TEST_TARGET ]]; then
+	TARGET=$TEST_TARGET
+	say "Test mode: writing to $TARGET, no power-off"
+else
+	TARGET=
+	for _ in $(seq 30); do TARGET=$(find_emmc) && break; sleep 1; done
+	[[ $TARGET ]] || fail "No eMMC found on this board"
+	grep -q "^$TARGET" /proc/mounts && fail "$TARGET is in use"
+	target_bytes=$(( $(cat "/sys/block/${TARGET##*/}/size") * 512 ))
+	(( target_bytes >= IMAGE_BYTES )) || fail "The eMMC ($target_bytes bytes) is smaller than the image"
+	say "eMMC: $TARGET, $(( target_bytes / 1000000 )) MB"
+fi
+
+# --- check the image on this card ------------------------------------------
+say "Checking the image on the SD card"
+echo "$XZ_SHA256  $IMAGE" | sha256sum -c --quiet - || fail "The image on this SD card is damaged"
+
+# --- write -----------------------------------------------------------------
+WRITING=1
+if [[ -b $TARGET ]]; then
+	# Remove everything that was there before, including a backup partition table at the end
+	say "Erasing $TARGET"
+	blkdiscard -f "$TARGET" 2>/dev/null || true
+	dd if=/dev/zero of="$TARGET" bs=1M count=1 seek=$(( target_bytes / 1048576 - 1 )) conv=fsync status=none \
+		|| fail "Cannot write to $TARGET"
+fi
+say "Writing the image to $TARGET (takes a few minutes)"
+start=$SECONDS
+xz -dc "$IMAGE" | dd of="$TARGET" bs=4M iflag=fullblock conv=fsync,notrunc status=none \
+	|| fail "Writing to $TARGET failed"
+sync
+say "Written in $(( SECONDS - start )) s"
+
+# --- read back ---------------------------------------------------------------
+say "Checking what was written"
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+actual=$(head -c "$IMAGE_BYTES" "$TARGET" | sha256sum | awk '{print $1}')
+[[ $actual == "$IMAGE_SHA256" ]] || fail "$TARGET does not match the image after writing"
+
+sync
+say "SUCCESS: the Nexus image is on $TARGET."
+if [[ $TEST_TARGET ]]; then
+	led off
+	sleep 0.2
+	kill "$LED_PID" 2>/dev/null
+	exit 0
+fi
+say "The board switches off now. Remove the SD card, then power the board on again."
+led off
+sleep 3
+systemctl --no-block poweroff
+# Wait for the power-off instead of returning, so nothing else is started
+while :; do sleep 3600; done

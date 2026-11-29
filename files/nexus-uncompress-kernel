@@ -1,0 +1,15 @@
+#!/bin/sh
+# Kernel hook (/etc/kernel/postinst.d): Radxa's U-Boot (2017.09) cannot boot a
+# gzip-compressed arm64 kernel, and the linux-image package ships /boot/vmlinuz-*
+# compressed. Radxa OS decompresses it with the same kind of hook (radxa-bootutils).
+# Without this the board skips the image and boots the next device instead.
+#
+# Called by the kernel package with: <version> [<image path>]
+set -e
+IMAGE=${2:-/boot/vmlinuz-$1}
+[ -f "$IMAGE" ] || exit 0
+if [ "$(od -An -tx1 -N2 "$IMAGE" | tr -d ' ')" = 1f8b ]; then
+	echo "nexus: decompressing $IMAGE for U-Boot" >&2
+	gzip -dc "$IMAGE" > "$IMAGE.nexus-tmp"
+	mv "$IMAGE.nexus-tmp" "$IMAGE"
+fi

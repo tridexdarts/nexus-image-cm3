@@ -1,0 +1,4 @@
+# Boot speed: start the Ethernet link negotiation (about 3 s) as soon as the interface
+# exists instead of when NetworkManager gets to it. NetworkManager then finds the cable
+# already detected and the board is reachable about 3 s earlier.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0", RUN+="/usr/sbin/ip link set eth0 up"

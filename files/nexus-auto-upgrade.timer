@@ -1,11 +1,14 @@
 [Unit]
-Description=nexus: install new Tridex Nexus package releases nightly (04:00-05:00 Europe/Berlin)
+Description=nexus: install new Tridex Nexus package releases (hourly and after boot)
 
 [Timer]
-# Start at a random time between 04:00 and 04:55 Berlin time, independent of the system time zone
-OnCalendar=*-*-* 04:00:00 Europe/Berlin
-RandomizedDelaySec=55min
-# Do not catch up missed runs after boot: updates only ever start inside the night window
+# Boards are often switched off over night, so a fixed night window would never reach
+# them. Check ten minutes after every boot and then once an hour, at a random minute so
+# that all boards do not hit the repository at the same moment.
+OnBootSec=10min
+OnCalendar=hourly
+RandomizedDelaySec=30min
+# The run after boot already covers what was missed while the board was off
 Persistent=false
 
 [Install]
