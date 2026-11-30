@@ -13,7 +13,8 @@ page 1 and English on page 2, for double-sided printing.
                                                      (/var/lib/nexus-installer/)
 
 Needs Python with playwright and qrcode, and Google Chrome or Chromium
-(--chrome /path/to/chrome if it is not found).
+(--chrome /path/to/chrome if it is not found). The pictures of the pages
+(img/) are made by make_shots.py.
 
 The password is the one the eMMC installer gave the board. The QR code holds
 http://<host>/#k=<password>; the panel logs in with it and removes it from
@@ -25,6 +26,7 @@ import base64
 import csv
 import html
 import io
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -44,94 +46,118 @@ def qr_data_uri(text, border=2):
 
 T = {
     "de": {
-        "title": "Einrichtung", "tag": "In 4 Schritten startklar",
-        "s1": ("WLAN-QR-Code zeigen",
-               "Nexus einschalten und warten, bis der Lichtring <b>langsam blinkt</b>. Am Handy den "
-               "QR-Code deines WLANs anzeigen und <b>vor eine Kamera halten</b>, etwa eine Handbreit "
-               "entfernt.",
-               "Der Ring <b>blitzt dreimal</b>: Code gelesen. Er <b>leuchtet dauerhaft</b>: Nexus ist im WLAN.",
-               "Android: Einstellungen › WLAN › dein Netz › Teilen<br>iPhone: App „Passwörter“ › WLAN › dein Netz"),
-        "s2": ("Diesen Code scannen",
-               "Handy wieder mit deinem WLAN verbinden und den Code mit der Kamera-App scannen. "
-               "Die Nexus-Seite öffnet sich und meldet dich an.",
-               ("Ohne Code:", "Benutzer:", "Passwort:")),
+        "title": "Einrichtung", "tag": "Schritt für Schritt, alles am Handy",
+        "steps": [
+            ("WLAN-QR-Code öffnen",
+             "Am Handy die <b>Einstellungen</b> öffnen {1}, auf <b>WLAN</b> und dann auf dein Netz tippen {2}. "
+             "<b>Teilen</b> oder <b>QR-Code</b> wählen {3}: Das Handy zeigt den QR-Code deines WLANs.",
+             "iPhone: App „Passwörter“ › WLAN › dein Netz › QR-Code anzeigen. "
+             "Das Handy muss selbst in diesem WLAN sein."),
+            ("Vor eine Kamera halten",
+             "Nexus einschalten, warten bis der Lichtring <b>langsam blinkt</b>. Den QR-Code auf dem Handy "
+             "eine Handbreit <b>vor eine Kamera halten</b>. Der Ring blitzt dreimal und "
+             "leuchtet dann dauerhaft: verbunden."),
+            ("Diesen Code scannen",
+             "Mit der Kamera-App des Handys scannen und den Link antippen. Die Nexus-Seite öffnet sich, "
+             "du bist sofort angemeldet. Das Handy bleibt im selben WLAN wie Nexus."),
+            ("Autodarts-Seite öffnen",
+             "Auf der Nexus-Seite <b>Autodarts-Seite öffnen</b> antippen {1}. Autodarts darf nicht "
+             "vorinstalliert sein, deshalb installierst du es einmal selbst."),
+            ("Befehl kopieren",
+             "Auf der Autodarts-Seite ganz nach unten wischen bis <b>Terminal Install</b>. "
+             "<b>Headless</b> antippen {1}, dann das Kopier-Symbol {2}."),
+            ("Einfügen und ausführen",
+             "Zurück zur Nexus-Seite wechseln. Das Feld antippen und halten, <b>Einfügen</b> wählen {1}. "
+             "Dann <b>Ausführen</b> antippen {2}."),
+            ("Auf „Fertig“ warten",
+             "Die Installation dauert ein paar Minuten. Die Seite offen lassen, bis <b>Fertig</b> "
+             "erscheint {1}."),
+            ("Autodarts starten",
+             "Auf der Nexus-Seite nach oben wischen. <b>Immer automatisch starten</b> antippen {1}: "
+             "Autodarts läuft jetzt und startet künftig bei jedem Einschalten."),
+            ("Öffnen und anmelden",
+             "<b>Öffnen</b> antippen {1} und mit deinem Autodarts-Konto anmelden. Das war alles!"),
+        ],
+        "login": ("Ohne Code:", "Benutzer:", "Passwort:"),
+        "draw": ("WLAN", "Dein Handy", "Kamera im Lichtring", "Kamera"),
+        "open": ("Einstellungen", "Dein WLAN", "QR-Code", "Teilen"),
         "qr_missing": "QR-Code-Aufkleber",
-        "s3": ("Autodarts installieren",
-               "Autodarts darf nicht vorinstalliert werden, deshalb installierst du es einmal selbst: "
-               "Im Panel <b>Autodarts-Seite öffnen</b> tippen, dort ganz unten den Befehl der <b>Headless</b>-Version "
-               "kopieren, im Panel bei <b>Befehl ausführen</b> einfügen und <b>Ausführen</b> tippen. Warten, bis „Fertig“ erscheint."),
-        "s4": ("Autodarts starten",
-               "<b>Immer automatisch starten</b> tippen: Autodarts läuft und startet künftig bei jedem "
-               "Einschalten. Über <b>Öffnen</b> meldest du dich mit deinem Autodarts-Konto an."),
-        "ring_title": "Lichtring und WLAN-LED",
-        "ring": [("aus", "Nexus startet oder verbindet sich"),
-                 ("blinkt langsam", "Einrichtung: bereit für den WLAN-QR-Code, Hotspot „Nexus-…“ aktiv"),
-                 ("blitzt dreimal", "Bestätigung: WLAN-QR-Code gelesen, oder Reset per Reset-Taster erfolgreich"),
-                 ("leuchtet dauerhaft", "mit dem WLAN (oder per Kabel) verbunden (im Panel abschaltbar bis zum nächsten Neustart)")],
-        "hot_title": "Ohne QR-Code: über den Hotspot",
+        "ring_title": "Lichtring, Status-LED",
+        "ring": [("aus", "startet oder verbindet sich"),
+                 ("blinkt langsam", "wartet auf die Einrichtung (Schritt 1 und 2)"),
+                 ("blitzt dreimal", "WLAN-QR-Code gelesen, oder Reset ausgelöst"),
+                 ("leuchtet dauerhaft", "verbunden (Ring im Panel abschaltbar)")],
+        "hot_title": "Ohne WLAN-QR-Code",
         "hot": "Am Handy das WLAN <b>Nexus-…</b> wählen (ohne Passwort). Die Einrichtungsseite öffnet sich von selbst, "
                "sonst <b>10.41.0.1</b> im Browser eingeben. Dein WLAN in der Liste antippen, WLAN-Passwort eingeben, "
-               "<b>Verbinden</b>. Danach weiter mit Schritt 2.",
-        "reset_title": "Neues WLAN oder Passwort vergessen",
-        "reset": "Den Reset-Taster 3 Sekunden halten, bis der Ring dreimal blitzt, dann loslassen. Nexus vergisst "
+               "<b>Verbinden</b>. Danach weiter mit Schritt 3. "
+               "Oder ein <b>Netzwerkkabel</b> mit Internet einstecken: Dann braucht Nexus kein WLAN.",
+        "reset_title": "Zurücksetzen (Reset)",
+        "reset": "Neues WLAN oder Passwort vergessen? Den Reset-Taster 3 Sekunden halten, bis der Ring dreimal blitzt, dann loslassen. Nexus vergisst "
                  "das WLAN, setzt das Passwort auf das von dieser Seite zurück und startet neu: weiter mit Schritt 1. "
                  "Autodarts bleibt installiert.",
         "adv_title": "Für Fortgeschrittene",
-        "adv": [("Terminal im Browser", "Im Panel unten <b>Terminal öffnen</b> oder <b>http://{host}:7681</b>. Passwort "
-                 "von tridex eingeben, <b>sudo -i</b> macht dich zu root."),
-                ("SSH", "<span class='mono'>ssh tridex@{host}</span>, gleiches Passwort."),
-                ("Passwort ändern", "Nur im Terminal: <span class='mono'>passwd</span>. Der QR-Code oben gilt dann nicht "
-                 "mehr; ein Reset stellt das Passwort von dieser Seite wieder her."),
-                ("LAN-Kabel statt WLAN", "Mit Netzwerkkabel (Internet) braucht Nexus kein WLAN: Der Ring leuchtet dauerhaft, "
-                 "weiter mit Schritt 2. WLAN später einrichten: Kabel abziehen, dann Schritt 1."),
-                ("Board und Updates", "Im Panel: Lichtring aus- und einschalten und die erkannten Kameras je USB-Port. Die "
-                 "Nexus-Software aktualisiert sich selbst.")],
-        "foot": "Screenshots für den Druck in Schwarzweiß umgekehrt; auf dem Bildschirm ist die Oberfläche dunkel.",
+        "adv": [("Terminal und SSH", "Auf der Nexus-Seite unten <b>Terminal öffnen</b>, oder "
+                 "<span class='mono'>ssh tridex@{host}</span>. Passwort von oben, <b>sudo -i</b> macht dich zu root."),
+                ("Passwort ändern", "Nur im Terminal: <span class='mono'>passwd</span>. Der QR-Code oben gilt dann "
+                 "nicht mehr; ein Reset stellt das Passwort von dieser Seite wieder her.")],
     },
     "en": {
-        "title": "Setup", "tag": "Ready in 4 steps",
-        "s1": ("Show your Wi-Fi QR code",
-               "Switch Nexus on and wait until the light ring <b>blinks slowly</b>. Show your Wi-Fi's QR code "
-               "on your phone and <b>hold it in front of a camera</b>, about a hand's width away.",
-               "The ring <b>flashes three times</b>: code read. It <b>stays on</b>: Nexus is on your Wi-Fi.",
-               "Android: Settings › Wi-Fi › your network › Share<br>iPhone: Passwords app › Wi-Fi › your network"),
-        "s2": ("Scan this code",
-               "Reconnect your phone to your Wi-Fi and scan the code with the camera app. The Nexus page "
-               "opens and logs you in.",
-               ("Without the code:", "User:", "Password:")),
+        "title": "Setup", "tag": "Step by step, all on your phone",
+        "steps": [
+            ("Open your Wi-Fi QR code",
+             "On your phone open the <b>Settings</b> {1}, tap <b>Wi-Fi</b> and then your network {2}. "
+             "Choose <b>Share</b> or <b>QR code</b> {3}: the phone shows your Wi-Fi's QR code.",
+             "iPhone: Passwords app › Wi-Fi › your network › Show Network QR Code. "
+             "The phone itself must be on that Wi-Fi."),
+            ("Hold it in front of a camera",
+             "Switch Nexus on, wait until the light ring <b>blinks slowly</b>. Hold the QR code on your "
+             "phone <b>in front of a camera</b>, a hand's width away. The ring flashes "
+             "three times, then stays on: connected."),
+            ("Scan this code",
+             "Scan it with your phone's camera app and tap the link. The Nexus page opens and you are "
+             "logged in. Keep the phone on the same Wi-Fi as Nexus."),
+            ("Open the Autodarts page",
+             "On the Nexus page tap <b>Autodarts-Seite öffnen</b> {1}. Autodarts must not be "
+             "pre-installed, so you install it once yourself."),
+            ("Copy the command",
+             "On the Autodarts page swipe all the way down to <b>Terminal Install</b>. "
+             "Tap <b>Headless</b> {1}, then the copy symbol {2}."),
+            ("Paste and run",
+             "Switch back to the Nexus page. Tap and hold the field, choose <b>Paste</b> {1}. "
+             "Then tap <b>Ausführen</b> (run) {2}."),
+            ("Wait for “Fertig”",
+             "The installation takes a few minutes. Leave the page open until <b>Fertig</b> (done) "
+             "appears {1}."),
+            ("Start Autodarts",
+             "Swipe up on the Nexus page. Tap <b>Immer automatisch starten</b> {1}: Autodarts runs "
+             "now and starts with every power-on."),
+            ("Open and sign in",
+             "Tap <b>Öffnen</b> (open) {1} and sign in with your Autodarts account. That is all!"),
+        ],
+        "login": ("Without the code:", "User:", "Password:"),
+        "draw": ("Wi-Fi", "Your phone", "Camera in the light ring", "Camera"),
+        "open": ("Settings", "Your Wi-Fi", "QR code", "Share"),
         "qr_missing": "QR code sticker",
-        "s3": ("Install Autodarts",
-               "Autodarts must not be shipped pre-installed, so you install it once yourself: in "
-               "the panel tap <b>Autodarts-Seite öffnen</b>, copy the command of the <b>Headless</b> version at "
-               "the very bottom of that page, paste it in the panel under "
-               "<b>Befehl ausführen</b> and tap <b>Ausführen</b> (run). Wait for “Fertig” (done)."),
-        "s4": ("Start Autodarts",
-               "Tap <b>Immer automatisch starten</b> (always start automatically): Autodarts runs and starts with "
-               "every power-on from now on. <b>Öffnen</b> (open) takes you to the Autodarts sign-in."),
-        "ring_title": "Light ring and Wi-Fi LED",
-        "ring": [("off", "Nexus is starting or connecting"),
-                 ("slow blink", "setup: ready for the Wi-Fi QR code, hotspot “Nexus-…” is up"),
-                 ("three flashes", "confirmation: Wi-Fi QR code read, or reset by reset button successful"),
-                 ("steadily on", "connected to Wi-Fi or by cable (can be switched off in the panel until the next restart)")],
-        "hot_title": "Without a QR code: through the hotspot",
+        "ring_title": "Light ring, status LED",
+        "ring": [("off", "starting or connecting"),
+                 ("slow blink", "waiting to be set up (steps 1 and 2)"),
+                 ("three flashes", "Wi-Fi QR code read, or reset triggered"),
+                 ("steadily on", "connected (ring can be switched off in the panel)")],
+        "hot_title": "Without a Wi-Fi QR code",
         "hot": "On your phone join the Wi-Fi <b>Nexus-…</b> (no password). The setup page opens by itself; if not, enter "
                "<b>10.41.0.1</b> in the browser. Tap your Wi-Fi in the list, enter its password, <b>Verbinden</b> "
-               "(connect). Then continue with step 2.",
-        "reset_title": "New Wi-Fi, or password forgotten",
-        "reset": "Hold the reset button for 3 seconds until the ring flashes three times, then release. Nexus forgets the "
+               "(connect). Then continue with step 3. "
+               "Or plug in a <b>network cable</b> with internet: Nexus then needs no Wi-Fi.",
+        "reset_title": "Reset",
+        "reset": "New Wi-Fi, or password forgotten? Hold the reset button for 3 seconds until the ring flashes three times, then release. Nexus forgets the "
                  "Wi-Fi, puts the password back to the one on this page and restarts: continue with step 1. "
                  "Autodarts stays installed.",
         "adv_title": "Advanced",
-        "adv": [("Terminal in the browser", "At the bottom of the panel, <b>Terminal öffnen</b>, or <b>http://{host}:7681</b>. "
-                 "Enter the tridex password; <b>sudo -i</b> makes you root."),
-                ("SSH", "<span class='mono'>ssh tridex@{host}</span>, same password."),
-                ("Change the password", "Only in the terminal: <span class='mono'>passwd</span>. The QR code above stops "
-                 "working then; a reset restores the password on this page."),
-                ("Network cable instead of Wi-Fi", "With a network cable (internet) Nexus needs no Wi-Fi: ring on, go to step 2. "
-                 "Wi-Fi later: unplug the cable, then step 1."),
-                ("Board and updates", "In the panel: light ring on/off and the cameras detected per USB port. The Nexus "
-                 "software updates itself.")],
-        "foot": "Screenshots inverted to black and white for print; on screen the interface is dark, and in German.",
+        "adv": [("Terminal and SSH", "At the bottom of the Nexus page, <b>Terminal öffnen</b>, or "
+                 "<span class='mono'>ssh tridex@{host}</span>. Password from above; <b>sudo -i</b> makes you root."),
+                ("Change the password", "Only in the terminal: <span class='mono'>passwd</span>. The QR code above "
+                 "stops working then; a reset restores the password on this page.")],
     },
 }
 
@@ -155,57 +181,60 @@ b { font-weight: 700; }
 .head h1 span { font-weight: 300; }
 .head .tag { font-size: 9pt; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
 
-.steps { position: absolute; left: 8mm; right: 8mm; top: 21.5mm; height: 105mm; display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 4mm; }
-.step { position: relative; min-width: 0; display: flex; flex-direction: column; }
-.pic { position: relative; height: 61mm; background: #ededed; border-radius: 2.2mm; overflow: hidden; flex: none; }
-.pic img.shot { width: 100%%; height: 100%%; object-fit: cover; object-position: top center; display: block; }
-.pic img.shot.whole { object-fit: contain; object-position: center 38%%; padding: 3mm; }
+.steps { position: absolute; left: 8mm; right: 8mm; top: 20mm; height: 144mm; display: grid;
+          grid-template-columns: repeat(5, 1fr); grid-template-rows: 75mm 1fr; gap: 2.5mm 3.5mm; }
+.step { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pic { position: relative; aspect-ratio: 67.25 / 42; background: #ededed; border-radius: 2.2mm; overflow: hidden; flex: none; }
+/* a picture of a page: all of it, never cut, so no arrow gets lost */
+.pic img.shot { width: 100%%; height: 100%%; object-fit: contain; display: block; padding: 1.2mm; }
 /* number tag, like the flyer's price tags; next to the heading, never on the
    picture: there it would cover what the picture is for (password, command) */
-.title { display: flex; align-items: center; gap: 2.2mm; margin: 2.4mm 0 1.2mm; }
-.num { flex: none; width: 11mm; height: 7mm; background: #000; color: #fff; font-weight: 800; font-size: 12.5pt;
-       display: flex; align-items: center; justify-content: center; padding-right: 1.6mm; clip-path: polygon(0 0, 100%% 0, 74%% 100%%, 0 100%%); }
+.title { display: flex; align-items: center; gap: 2mm; margin: 1.8mm 0 1mm; }
+.num { flex: none; width: 9.5mm; height: 6mm; background: #000; color: #fff; font-weight: 800; font-size: 11pt;
+       display: flex; align-items: center; justify-content: center; padding-right: 1.4mm; clip-path: polygon(0 0, 100%% 0, 74%% 100%%, 0 100%%); }
 .pic.dark { background: #000; color: #fff; }
-.step h2 { font-size: 11pt; font-weight: 800; margin: 0; line-height: 1.12; min-width: 0; }
-.step p { font-size: 7.6pt; }
-.step p + p { margin-top: 1.4mm; }
-.step .small { font-size: 6.6pt; color: #333; }
+.step h2 { font-size: 9.4pt; font-weight: 800; margin: 0; line-height: 1.1; min-width: 0; }
+.step p { font-size: 8.2pt; line-height: 1.32; }
+.nw { white-space: nowrap; }
+.step p + p { margin-top: 1mm; }
+.step .small { font-size: 6.8pt; color: #333; line-height: 1.25; }
+/* the number of an arrow in the picture, in the text */
+.n { display: inline-block; width: 3.1mm; height: 3.1mm; border-radius: 50%%; background: #000; color: #fff; font-size: 5.6pt;
+     font-weight: 800; line-height: 3.1mm; text-align: center; vertical-align: .15mm; }
 
-/* step 1: phone showing a Wi-Fi code, in front of a camera */
-.scene { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 5mm; padding-bottom: 4mm; }
-.phone { width: 24mm; height: 43mm; border: .7mm solid #fff; border-radius: 2.6mm; padding: 2.2mm 1.6mm; display: flex; flex-direction: column; align-items: center; gap: 1.4mm; }
-.phone img { width: 18mm; height: 18mm; background: #fff; border-radius: .6mm; }
-.phone span { font-size: 5pt; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-.phone .bar { width: 7mm; height: .7mm; background: #fff; border-radius: 1mm; margin-top: auto; }
-.waves { display: flex; gap: 1.1mm; align-items: center; }
-.waves i { display: block; width: 1mm; height: 1mm; border-radius: 50%%; background: #fff; }
-.cam { width: 15mm; height: 15mm; border: .7mm solid #fff; border-radius: 50%%; display: flex; align-items: center; justify-content: center; }
-.cam i { width: 6mm; height: 6mm; border-radius: 50%%; background: #fff; }
+/* steps 1 and 2: drawings of who scans what, in millimetres of the picture */
+svg.draw { position: absolute; inset: 0; width: 100%%; height: 100%%; }
+svg.draw text { font-weight: 700; text-anchor: middle; letter-spacing: .06em; }
+svg.draw .line { fill: none; stroke-width: .7; stroke-linejoin: round; stroke-linecap: round; }
+svg.draw .sight { stroke-width: .35; stroke-dasharray: 1.1 .9; }
 
 /* step 2: the board's own code and password */
-.login { position: absolute; inset: 0; display: grid; grid-template-columns: 41mm 1fr; grid-template-rows: 41mm auto; gap: 2.5mm 3.5mm; padding: 4mm 3mm 0 4.5mm; }
-.login .qr { width: 41mm; height: 41mm; background: #fff; border-radius: 1.2mm; display: flex; align-items: center; justify-content: center; }
+/* laid out for a picture 67.25 mm wide, shown at the width of a column */
+.login { position: absolute; left: 0; top: 0; width: 67.25mm; height: 42mm; transform: scale(.794); transform-origin: 0 0; }
+.login .qr { position: absolute; left: 3.5mm; top: 2.2mm; width: 26mm; height: 26mm; background: #fff; border-radius: 1.2mm; display: flex; align-items: center; justify-content: center; }
 .login .qr img { width: 100%%; height: 100%%; display: block; border-radius: 1.2mm; }
 .login .qr.empty { border: .35mm dashed #888; color: #777; font-size: 6.6pt; text-align: center; padding: 3mm; }
-.login .side { min-width: 0; font-size: 7pt; color: #333; align-self: center; overflow-wrap: anywhere; }
-.login .side b { color: #000; display: block; font-size: 7.6pt; white-space: nowrap; }
-.login .side .lbl { display: block; margin-top: 1.6mm; }
-.login .pw { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 2.5mm; font-size: 7pt; color: #333; }
-.pw .value { font-family: "DejaVu Sans Mono", monospace; font-size: 12pt; font-weight: 700; color: #000; letter-spacing: .05em; white-space: nowrap; }
-.pw .line { flex: 1; height: 6.5mm; border-bottom: .35mm solid #000; }
+.login .info { position: absolute; left: 3.5mm; right: 2mm; top: 29.4mm; font-size: 6.4pt; color: #333; white-space: nowrap; }
+.login .info b { color: #000; margin-right: 2mm; }
+.login .pw { position: absolute; left: 3.5mm; right: 3mm; top: 33.2mm; display: flex; align-items: baseline; gap: 2.5mm; font-size: 6.4pt; color: #333; }
+.pw .value { font-family: "DejaVu Sans Mono", monospace; font-size: 11.5pt; font-weight: 700; color: #000; letter-spacing: .05em; white-space: nowrap; }
+.pw .line { flex: 1; height: 5.5mm; border-bottom: .35mm solid #000; }
 
-.lower { position: absolute; left: 8mm; right: 8mm; top: 130mm; bottom: 9mm; display: grid; grid-template-columns: 0.92fr 1.02fr 1.06fr; gap: 4mm; }
-.col { min-width: 0; display: flex; flex-direction: column; gap: 3mm; }
-.sec { font-size: 9.6pt; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; display: flex; align-items: center; gap: 2mm; margin-bottom: 1.5mm; }
-.sec::before { content: ""; width: 7mm; height: .9mm; background: #000; flex: none; }
-.card { background: #ededed; border-radius: 2.2mm; padding: 2.6mm 3mm; }
+.lower { position: absolute; left: 8mm; right: 8mm; top: 166.5mm; bottom: 9.5mm; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4mm; font-size: 6.9pt; line-height: 1.28; }
+.col { min-width: 0; display: flex; flex-direction: column; }
+.sec { font-size: 8pt; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; display: flex; align-items: center; gap: 2mm; margin-bottom: 1.2mm; }
+.sec::before { content: ""; width: 5mm; height: .9mm; background: #000; flex: none; }
+.card { background: #ededed; border-radius: 2.2mm; padding: 2.2mm 2.6mm; flex: 1; min-height: 0; overflow: hidden; }
+.step.ref { font-size: 7.2pt; line-height: 1.28; }
+.step.ref .sec { font-size: 7.4pt; letter-spacing: .02em; }
+.step.ref .card { flex: none; }
 .adv dt { font-weight: 800; margin-top: 1.4mm; }
 .adv dt:first-child { margin-top: 0; }
-.mono { font-family: "DejaVu Sans Mono", monospace; font-size: 6.8pt; background: #fff; padding: 0 .8mm; border-radius: .6mm; white-space: nowrap; }
+.mono { font-family: "DejaVu Sans Mono", monospace; font-size: 6.2pt; background: #fff; padding: 0 .8mm; border-radius: .6mm; white-space: nowrap; }
 table.led { border-collapse: collapse; width: 100%%; }
 table.led td { padding: .8mm 0; border-top: .25mm solid #bbb; vertical-align: top; }
 table.led tr:first-child td { border-top: 0; padding-top: 0; }
-table.led td:first-child { font-weight: 800; white-space: nowrap; padding-right: 3mm; }
+table.led td:first-child { font-weight: 800; white-space: nowrap; padding-right: 2mm; }
 .foot { position: absolute; left: 8mm; right: 8mm; bottom: 3.4mm; font-size: 5.8pt; color: #555; display: flex; justify-content: space-between; }
 """
 
@@ -213,18 +242,108 @@ table.led td:first-child { font-weight: 800; white-space: nowrap; padding-right:
 def page(lang, password, host):
     t = T[lang]
     f = lambda s: s.format(host=host)          # noqa: E731
-    # The picture on the phone in step 1. Deliberately not a Wi-Fi code: a
-    # guide held in front of a camera must not send the board anywhere.
-    sample = qr_data_uri("https://tridexdarts.com/", border=1)
     if password:
         qr = f'<div class="qr"><img src="{qr_data_uri(f"http://{host}/#k={password}")}" alt=""></div>'
         pw = f'<span class="value">{html.escape(password)}</span>'
     else:
         qr = f'<div class="qr empty">{html.escape(t["qr_missing"])}</div>'
         pw = '<span class="line"></span>'
-    s1, s2, s3, s4 = t["s1"], t["s2"], t["s3"], t["s4"]
     led = "".join(f"<tr><td>{html.escape(a)}</td><td>{html.escape(b)}</td></tr>" for a, b in t["ring"])
     adv = "".join(f"<dt>{html.escape(k)}</dt><dd>{f(v)}</dd>" for k, v in t["adv"])
+    login = t["login"]
+
+    def hint(x, y, w):
+        """A QR code only hinted at, for the drawn phones: its three corner
+        marks and a few blocks. Deliberately nothing a camera can read: a
+        guide held in front of the board must not send it anywhere."""
+        u = w / 9
+        box = lambda cx, cy, n: (f'<rect x="{x + cx * u:.2f}" y="{y + cy * u:.2f}" '      # noqa: E731
+                                 f'width="{n * u:.2f}" height="{n * u:.2f}"/>')
+        marks = "".join(f'<rect x="{x + (cx + .5) * u:.2f}" y="{y + (cy + .5) * u:.2f}" width="{2 * u:.2f}" '
+                        f'height="{2 * u:.2f}" fill="none" stroke="#000" stroke-width="{u:.2f}"/>'
+                        for cx, cy in ((0, 0), (6, 0), (0, 6)))
+        blocks = "".join(box(cx, cy, n) for cx, cy, n in
+                         ((4, 0, 1), (4, 2, 1), (0, 4, 1), (2, 4, 2), (5, 4, 1), (7, 4, 2),
+                          (4, 6, 1), (6, 6, 2), (4, 8, 1), (8, 8, 1)))
+        return f'<g fill="#000">{marks}{blocks}</g>'
+
+    wifi, phone, camera, app = (html.escape(x) for x in t["draw"])
+    corners = lambda x, y, w, d=2.2: (                                         # noqa: E731
+        f"M{x},{y + d}V{y}H{x + d} M{x + w - d},{y}H{x + w}V{y + d} "
+        f"M{x + w},{y + w - d}V{y + w}H{x + w - d} M{x + d},{y + w}H{x}V{y + w - d}")
+    settings, network, code, share = (html.escape(x) for x in t["open"])
+
+    def screen(x, number, caption, inside):
+        """A small phone of the way to the Wi-Fi's code: its number, what is on it."""
+        return (f'<rect class="line" x="{x}" y="4" width="15" height="26" rx="2.2" stroke="#fff"/>{inside}'
+                f'<circle cx="{x + .4}" cy="4.4" r="2.3" fill="#fff"/>'
+                f'<text x="{x + .4}" y="5.3" font-size="2.6" font-weight="800" fill="#000" style="letter-spacing:0">{number}</text>'
+                f'<text x="{x + 7.5}" y="36" font-size="2" fill="#fff">{caption}</text>')
+
+    arcs = "".join(f'<path class="line" d="M{33.6 - r * .707:.2f},{12.4 - r * .707:.2f} A{r},{r} 0 0 1 '
+                   f'{33.6 + r * .707:.2f},{12.4 - r * .707:.2f}" stroke="#fff" stroke-width=".6"/>' for r in (1.6, 3.2, 4.8))
+    arrow = lambda x: f'<path class="line" d="M{x},15.4 l2.4,1.6 l-2.4,1.6" stroke="#fff" stroke-width=".6"/>'   # noqa: E731
+    pictures = [
+        # 1: on the phone: settings, the Wi-Fi, its code
+        f"""<div class="pic dark"><svg class="draw" viewBox="0 0 67.25 42">
+        {screen(4.5, 1, settings, '<circle class="line" cx="12" cy="15.5" r="3.5" stroke="#fff" stroke-width="1.5" '
+                'stroke-dasharray="1.375 1.374" stroke-linecap="butt"/>'
+                '<circle class="line" cx="12" cy="15.5" r="2.5" stroke="#fff" stroke-width="1.2"/>'
+                '<rect x="8" y="23" width="8" height=".7" rx=".35" fill="#fff" fill-opacity=".5"/>')}
+        {arrow(21.5)}
+        {screen(26.1, 2, network, arcs + '<circle cx="33.6" cy="12.6" r=".7" fill="#fff"/>'
+                '<rect x="28.3" y="16" width="10.6" height="3.4" rx=".8" fill="#fff"/>'
+                '<rect x="29.5" y="17.3" width="6" height=".8" rx=".4" fill="#000"/>'
+                '<rect class="line" x="28.3" y="20.6" width="10.6" height="3.4" rx=".8" stroke="#fff" stroke-width=".3" stroke-opacity=".5"/>'
+                '<rect class="line" x="28.3" y="25.2" width="10.6" height="3.4" rx=".8" stroke="#fff" stroke-width=".3" stroke-opacity=".5"/>')}
+        {arrow(43.1)}
+        {screen(47.7, 3, code, '<rect x="49.7" y="8.3" width="11" height="11" rx=".5" fill="#fff"/>' + hint(50.6, 9.2, 9.2)
+                + '<rect class="line" x="49.7" y="22" width="11" height="4.4" rx="2.2" stroke="#fff" stroke-width=".4"/>'
+                f'<text x="55.2" y="24.9" font-size="1.7" fill="#fff">{share}</text>')}
+      </svg></div>""",
+        # 2: the phone shows the Wi-Fi's code, a camera of the board looks at it
+        f"""<div class="pic dark"><svg class="draw" viewBox="0 0 67.25 42">
+        <rect class="line" x="6" y="2.6" width="19" height="31" rx="2.6" stroke="#fff"/>
+        <text x="15.5" y="7.4" font-size="1.9" fill="#fff">{wifi.upper()}</text>
+        <rect x="8.5" y="9.6" width="14" height="14" rx=".6" fill="#fff"/>
+        {hint(9.5, 10.6, 12)}
+        <rect x="12" y="30.2" width="7" height=".7" rx=".35" fill="#fff"/>
+        <path d="M43.6,18.1 L23.4,9.6 V23.6 Z" fill="#fff" fill-opacity=".28"/>
+        <path class="line sight" d="M23.4,9.6 L43.6,18.1 L23.4,23.6" stroke="#fff"/>
+        <path class="line" d="{corners(7.3, 8.4, 16.4)}" stroke="#fff" stroke-width=".5"/>
+        <circle class="line" cx="96" cy="18.1" r="36" stroke="#fff" stroke-width="2.2" stroke-opacity=".45"/>
+        <rect x="49" y="12.1" width="12" height="12" rx="1.6" fill="#fff"/>
+        <path d="M49.4,15.4 L44,13.6 V22.6 L49.4,20.8 Z" fill="#fff"/>
+        <circle cx="55" cy="18.1" r="2.6" fill="#000"/>
+        <text x="15.5" y="39" font-size="2" fill="#fff">{phone}</text>
+        <text x="50" y="39" font-size="2" fill="#fff">{camera}</text>
+      </svg></div>""",
+        # 3: the phone's camera looks at the code printed here
+        f"""<div class="pic"><div class="login">{qr}
+        <svg class="draw" viewBox="0 0 67.25 42">
+          <path d="M47.6,15.2 L30.2,3 V27.4 Z" fill="#000" fill-opacity=".1"/>
+          <path class="line sight" d="M30.2,3 L47.6,15.2 L30.2,27.4" stroke="#000"/>
+          <rect class="line" x="48" y="2.2" width="15.5" height="26" rx="2.2" stroke="#000" fill="#fff"/>
+          <text x="55.75" y="6.4" font-size="1.7" fill="#000">{app.upper()}</text>
+          {hint(51.5, 9, 8.5)}
+          <path class="line" d="{corners(50.3, 7.8, 10.9, 1.8)}" stroke="#000" stroke-width=".45"/>
+          <circle class="line" cx="55.75" cy="23.4" r="1.9" stroke="#000" stroke-width=".5"/>
+          <circle cx="55.75" cy="23.4" r="1.2" fill="#000"/>
+        </svg>
+        <div class="info">{html.escape(login[0])} <b>{html.escape(host)}</b>{html.escape(login[1])} <b>tridex</b></div>
+        <div class="pw"><span>{html.escape(login[2])}</span>{pw}</div>
+      </div></div>""",
+    ] + [f'<div class="pic"><img class="shot" src="img/{name}.png" alt=""></div>'
+         for name in ("open-autodarts", "copy", "paste", "done", "start", "open")]
+    # {1}: the number of an arrow in the picture; kept on the line of the word before it,
+    # together with the punctuation after it
+    mark = lambda text: re.sub(r"([^\s<>]+)((?:</b>)?) ?\{(\d)\}([.,:]?)",                    # noqa: E731
+                               r'<span class="nw">\1&nbsp;<span class="n">\3</span>\4</span>\2', text)
+    steps = ""
+    for number, (picture, (title, text, *small)) in enumerate(zip(pictures, t["steps"]), 1):
+        steps += (f'<div class="step">{picture}<div class="title"><div class="num">{number}</div>'
+                  f'<h2>{html.escape(title)}</h2></div><p>{mark(text)}</p>'
+                  + "".join(f'<p class="small">{x}</p>' for x in small) + "</div>\n")
     return f"""
 <section class="page" lang="{lang}">
   <div class="head">
@@ -233,44 +352,14 @@ def page(lang, password, host):
     <div class="right"><h1>Nexus <span>{html.escape(t['title'])}</span></h1><div class="tag">{html.escape(t['tag'])}</div></div>
   </div>
   <div class="steps">
-    <div class="step">
-      <div class="pic dark"><div class="scene">
-        <div class="phone"><span>WLAN</span><img src="{sample}" alt=""><div class="bar"></div></div>
-        <div class="waves"><i></i><i></i><i></i></div>
-        <div class="cam"><i></i></div>
-      </div></div>
-      <div class="title"><div class="num">1</div><h2>{html.escape(s1[0])}</h2></div><p>{s1[1]}</p><p>{s1[2]}</p><p class="small">{s1[3]}</p>
-    </div>
-    <div class="step">
-      <div class="pic"><div class="login">{qr}
-        <div class="side"><span class="lbl">{html.escape(s2[2][0])}</span><b>{html.escape(host)}</b>
-          <span class="lbl">{html.escape(s2[2][1])}</span><b>tridex</b></div>
-        <div class="pw"><span>{html.escape(s2[2][2])}</span>{pw}</div>
-      </div></div>
-      <div class="title"><div class="num">2</div><h2>{html.escape(s2[0])}</h2></div><p>{s2[1]}</p>
-    </div>
-    <div class="step">
-      <div class="pic"><img class="shot" src="img/install.png" alt=""></div>
-      <div class="title"><div class="num">3</div><h2>{html.escape(s3[0])}</h2></div><p>{s3[1]}</p>
-    </div>
-    <div class="step">
-      <div class="pic"><img class="shot whole" src="img/start.png" alt=""></div>
-      <div class="title"><div class="num">4</div><h2>{html.escape(s4[0])}</h2></div><p>{s4[1]}</p>
-    </div>
+{steps}    <div class="step ref"><div class="sec">{html.escape(t['ring_title'])}</div><div class="card"><table class="led">{led}</table></div></div>
   </div>
   <div class="lower">
-    <div class="col">
-      <div><div class="sec">{html.escape(t['ring_title'])}</div><div class="card"><table class="led">{led}</table></div></div>
-    </div>
-    <div class="col">
-      <div><div class="sec">{html.escape(t['hot_title'])}</div><div class="card"><p>{t['hot']}</p></div></div>
-      <div><div class="sec">{html.escape(t['reset_title'])}</div><div class="card"><p>{t['reset']}</p></div></div>
-    </div>
-    <div class="col">
-      <div><div class="sec">{html.escape(t['adv_title'])}</div><div class="card"><dl class="adv">{adv}</dl></div></div>
-    </div>
+    <div class="col"><div class="sec">{html.escape(t['hot_title'])}</div><div class="card"><p>{t['hot']}</p></div></div>
+    <div class="col"><div class="sec">{html.escape(t['reset_title'])}</div><div class="card"><p>{t['reset']}</p></div></div>
+    <div class="col"><div class="sec">{html.escape(t['adv_title'])}</div><div class="card"><dl class="adv">{adv}</dl></div></div>
   </div>
-  <div class="foot"><span>{html.escape(t['foot'])}</span><span>tridexdarts.com</span></div>
+  <div class="foot"><span></span><span>tridexdarts.com</span></div>
 </section>"""
 
 
@@ -288,13 +377,11 @@ def build(out, password, host, chrome):
             pg.goto(page_file.as_uri(), wait_until="load")
             pg.wait_for_timeout(600)
             # nothing may run out of its box
-            over = pg.evaluate("""() => [...document.querySelectorAll('.page')].map(p => {
-                const bottom = (sel) => Math.max(...[...p.querySelectorAll(sel)].map(e => e.getBoundingClientRect().bottom));
-                return [p.lang, Math.round(bottom('.step > *') - p.querySelector('.steps').getBoundingClientRect().bottom),
-                        Math.round(bottom('.lower .card') - p.querySelector('.lower').getBoundingClientRect().bottom)]; })""")
-            for lang, steps, lower in over:
-                if steps > 0 or lower > 0:
-                    print(f"warning: page {lang}: text runs over by {max(steps, lower)} px", file=sys.stderr)
+            over = pg.evaluate("""() => [...document.querySelectorAll('.page')].flatMap(p =>
+                [...p.querySelectorAll('.step, .lower .card')].filter(e => e.scrollHeight > e.clientHeight + 1)
+                    .map(e => `${p.lang}: "${(e.querySelector('h2') || e.previousElementSibling).textContent}" by ${e.scrollHeight - e.clientHeight} px`))""")
+            for where in over:
+                print(f"warning: text runs over, page {where}", file=sys.stderr)
             pg.pdf(path=str(out), format="A4", landscape=True, print_background=True, prefer_css_page_size=True)
             b.close()
     finally:

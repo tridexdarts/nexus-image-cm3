@@ -59,6 +59,14 @@ xz -dc nexus.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 
 `/dev/sdX` is the SD card; check its name with `lsblk` first. balenaEtcher or Raspberry Pi Imager work as well.
 
+**A card that held another image before must be wiped first**, both for this image and for the installer below:
+
+```bash
+sudo sgdisk --zap-all /dev/sdX     # package gdisk; removes the partition tables at the start AND at the end of the card
+```
+
+Many images (Radxa's own, for one) use a GPT partition table, which keeps a second copy at the very end of the card. Writing a Nexus image only replaces the start. The board's bootloader then finds the old copy, restores the old table from it and does not see the Nexus system: the board ignores the card, or does not start at all.
+
 ## Installing to the eMMC
 
 Every build also produces `nexus-installer.img.xz`: an SD card image that writes the Nexus image to the board's eMMC by itself. Nobody has to log in, and the image needs no user that could run `dd`.
@@ -110,6 +118,12 @@ python3 docs/guide/make_guide.py --csv boards.csv --outdir guides/   # one PDF p
 ```
 
 It needs Python with `playwright` and `qrcode`, and Chrome or Chromium.
+
+The guide has one picture for every page the user opens, taken as a phone shows it, with a numbered arrow at every place to tap or paste into. [docs/guide/make_shots.py](docs/guide/make_shots.py) makes these pictures: the panel's pages from a checkout of the `nexus` repository (no board needed), the Autodarts page from autodarts.com as it is that day. Run it again when the panel or the Autodarts page changes, look at the pictures, then make the guide:
+
+```bash
+python3 docs/guide/make_shots.py --nexus ../nexus
+```
 
 Set `BUILD_INSTALLER=0` to skip building it.
 
